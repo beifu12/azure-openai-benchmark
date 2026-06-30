@@ -1,0 +1,527 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Azure OpenAI 压测控制台</title>
+<style>
+  :root {
+    --bg: #0f1117; --card: #1a1d27; --border: #2a2d3a;
+    --text: #e1e4eb; --muted: #8b8fa6; --accent: #4f8fff;
+    --green: #34d399; --red: #f87171; --orange: #fbbf24;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; line-height: 1.5; }
+  .app { max-width: 1100px; margin: 0 auto; padding: 20px; }
+  h1 { font-size: 1.4rem; margin-bottom: 2px; }
+  .subtitle { color: var(--muted); font-size: 0.82rem; margin-bottom: 20px; }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+  .card h2 { font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); margin-bottom: 12px; }
+  label { display: block; font-size: 0.8rem; color: var(--muted); margin-bottom: 2px; margin-top: 8px; }
+  label:first-of-type { margin-top: 0; }
+  input, select { width: 100%; padding: 7px 9px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); color: var(--text); font-size: 0.87rem; }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  .row { display: flex; gap: 10px; }
+  .row > * { flex: 1; }
+  button { padding: 8px 16px; border: none; border-radius: 6px; font-size: 0.85rem; cursor: pointer; font-weight: 600; transition: opacity 0.15s; }
+  button:disabled { opacity: 0.4; cursor: not-allowed; }
+  .btn-accent { background: var(--accent); color: #fff; }
+  .btn-outline { background: transparent; border: 1px solid var(--border); color: var(--text); }
+  .btn-green { background: var(--green); color: #000; }
+  .btn-red { background: var(--red); color: #fff; }
+  .btn-group { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .status-badge { display: inline-block; padding: 3px 12px; border-radius: 20px; font-size: 0.75rem; font-weight: 700; }
+  .status-idle { background: #2a2d3a; color: var(--muted); }
+  .status-running { background: #1e3a2f; color: var(--green); animation: pulse 1.5s ease-in-out infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: 0.6; } }
+  .test-result { margin-top: 6px; padding: 6px 10px; border-radius: 6px; font-size: 0.82rem; display: none; }
+  .test-ok { background: #1e3a2f; color: var(--green); display: block; }
+  .test-fail { background: #3a1e1e; color: var(--red); display: block; }
+  .metrics-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
+  .metric { background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; }
+  .metric .val { font-size: 1.5rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .metric .lbl { font-size: 0.72rem; color: var(--muted); text-transform: uppercase; }
+  .throttled-card { border: 2px solid var(--orange); background: #1f1a14; }
+  .throttled-card .val { color: var(--orange); font-size: 1.8rem; }
+  .log { background: #0a0c12; border: 1px solid var(--border); border-radius: 8px; padding: 8px 12px; max-height: 150px; overflow-y: auto; font-family: 'SF Mono', monospace; font-size: 0.75rem; color: var(--muted); white-space: pre-wrap; margin-top: 10px; }
+  .schedule-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; }
+  .sched-card { background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px 16px; }
+  .sched-card.disabled { opacity: 0.5; }
+  .sched-card .sched-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; }
+  .sched-card .sched-name { font-weight: 700; font-size: 0.92rem; }
+  .sched-card .sched-meta { font-size: 0.76rem; color: var(--muted); margin-bottom: 3px; }
+  .sched-card .sched-meta span { margin-right: 12px; }
+  .sched-card .sched-result { margin-top: 8px; padding: 6px 10px; background: var(--bg); border-radius: 6px; font-size: 0.76rem; display: flex; gap: 12px; flex-wrap: wrap; }
+  .sched-card .sched-result .ok { color: var(--green); }
+  .sched-card .sched-result .warn { color: var(--orange); }
+  .sched-card .sched-next { font-size: 0.78rem; color: var(--accent); margin-top: 4px; }
+  .sched-card .sched-actions { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
+  .sched-card .sched-actions button { font-size: 0.73rem; padding: 4px 10px; }
+  .toggle-switch { position: relative; width: 38px; height: 20px; display: inline-block; }
+  .toggle-switch input { opacity: 0; width: 0; height: 0; }
+  .toggle-slider { position: absolute; cursor: pointer; top: 0; left: 0; right: 0; bottom: 0; background: var(--border); border-radius: 20px; transition: 0.2s; }
+  .toggle-slider:before { content: ""; position: absolute; height: 14px; width: 14px; left: 3px; bottom: 3px; background: #fff; border-radius: 50%; transition: 0.2s; }
+  .toggle-switch input:checked + .toggle-slider { background: var(--green); }
+  .toggle-switch input:checked + .toggle-slider:before { transform: translateX(18px); }
+  .key-status { display: inline-block; padding: 2px 8px; border-radius: 10px; font-size: 0.7rem; font-weight: 600; margin-left: 6px; }
+  .key-set { background: #1e3a2f; color: var(--green); }
+  .key-missing { background: #3a1e1e; color: var(--red); }
+  .collapsible-toggle { cursor: pointer; color: var(--accent); font-size: 0.82rem; user-select: none; }
+  .collapsible-body { display: none; margin-top: 10px; }
+  .collapsible-body.open { display: block; }
+  .burst-badge { background: #7c3aed; color: #fff; font-size: 0.62rem; padding: 1px 5px; border-radius: 8px; margin-left: 5px; vertical-align: middle; }
+  .bench-badge { background: var(--accent); color: #fff; font-size: 0.62rem; padding: 1px 5px; border-radius: 8px; margin-left: 5px; vertical-align: middle; }
+  details summary { cursor: pointer; color: var(--muted); font-size: 0.85rem; }
+  details[open] summary { margin-bottom: 10px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <h1>Azure OpenAI 压测控制台</h1>
+  <p class="subtitle">定时任务 + 实时指标 | Burst 模式 1680万种轮询Prompt</p>
+
+  <!-- ====== 定时任务 (主区域) ====== -->
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <h2 style="margin:0;">定时任务</h2>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        <span id="sched-key-status" class="key-status key-missing">Key 未设置</span>
+        <input id="sched-key" type="password" placeholder="API Key" style="width:200px;padding:5px 8px;font-size:0.8rem;">
+        <button class="btn-outline" onclick="$('sched-key').value=$('api-key').value" style="font-size:0.75rem;padding:5px 10px;">复用</button>
+        <button class="btn-outline" onclick="setScheduleKey()" style="font-size:0.75rem;padding:5px 10px;">设置 Key</button>
+      </div>
+    </div>
+
+    <div style="margin:10px 0;">
+      <span class="collapsible-toggle" onclick="toggleCreateForm()">+ 新建定时任务</span>
+    </div>
+    <div class="collapsible-body" id="create-form-body">
+      <div class="row">
+        <div><label>名称</label><input id="s-name" type="text" placeholder="例如：每3小时一轮"></div>
+        <div><label>类型</label><select id="s-type" onchange="onCreateTypeChange()"><option value="burst">Burst (429 触发)</option><option value="bench">Bench (标准)</option></select></div>
+      </div>
+      <div class="row">
+        <div><label>Endpoint</label><input id="s-endpoint" type="text" placeholder="https://xxx.services.ai.azure.com"></div>
+        <div><label>部署名称</label><input id="s-deploy" type="text" placeholder="gpt-4.1-nano"></div>
+      </div>
+      <div class="row">
+        <div><label>API 版本</label><input id="s-apiver" type="text" value="2025-01-01-preview"></div>
+      </div>
+      <div class="row">
+        <div><label>间隔 (分钟)</label><input id="s-interval" type="number" value="240" min="1"></div>
+        <div><label>每轮时长 (秒)</label><input id="s-duration" type="number" value="480" min="1"></div>
+      </div>
+      <div class="row" id="create-bench-fields" style="display:none;">
+        <div><label>速率 (RPM)</label><input id="s-rate" type="number" value="60" min="1"></div>
+        <div><label>并发 (0=自动)</label><input id="s-clients" type="number" value="0" min="0"></div>
+      </div>
+      <div class="row" id="create-burst-fields">
+        <div><label>Burst Workers</label><input id="s-bw" type="number" value="4" min="1" max="8"></div>
+        <div><label>Burst 并发/Worker</label><input id="s-bc" type="number" value="50" min="1" max="3000"></div>
+      </div>
+      <div class="row">
+        <div><label>上下文 Token</label><input id="s-ctx" type="number" value="300" min="1"></div>
+        <div><label>最大 Token</label><input id="s-max" type="number" value="50" min="1"></div>
+      </div>
+      <button class="btn-accent" onclick="createSchedule()" style="margin-top:10px;">创建任务</button>
+    </div>
+
+    <div class="schedule-grid" id="schedule-cards" style="margin-top:12px;"></div>
+  </div>
+
+  <!-- ====== 实时指标 ====== -->
+  <div class="card">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px;">
+      <h2 style="margin:0;">实时指标</h2>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="status-badge status-idle" id="status-badge">空闲</span>
+        <button class="btn-red" id="btn-stop-main" onclick="stopBench()" disabled style="font-size:0.78rem;padding:5px 14px;">停止</button>
+      </div>
+    </div>
+    <div style="display:flex;gap:10px;margin-bottom:10px;flex-wrap:wrap;">
+      <div class="metric throttled-card" style="flex:1;min-width:150px;">
+        <div class="lbl">⚠ 限流 (429)</div>
+        <div class="val" id="m-throttled">—</div>
+      </div>
+      <div class="metric" style="flex:1;min-width:120px;"><div class="val" id="m-completed">—</div><div class="lbl">已完成</div></div>
+      <div class="metric" style="flex:1;min-width:120px;"><div class="val" id="m-rpm">—</div><div class="lbl">RPM</div></div>
+      <div class="metric" style="flex:1;min-width:120px;"><div class="val" id="m-run-secs">—</div><div class="lbl">运行 (s)</div></div>
+    </div>
+    <div class="log" id="log"></div>
+  </div>
+
+  <!-- ====== 审计日志 ====== -->
+  <div class="card">
+    <h2>审计日志 <button class="btn-outline" style="margin-left:10px;font-size:0.7rem;padding:3px 10px;" onclick="fetchAuditLog()">刷新</button></h2>
+    <div id="audit-log" style="max-height:300px;overflow-y:auto;">
+      <div style="color:var(--muted);font-size:0.82rem;padding:8px;">点击"刷新"加载审计日志。</div>
+    </div>
+  </div>
+
+  <!-- ====== 手动压测 & 连接 (折叠) ====== -->
+  <details>
+    <summary>手动 Bench 压测 & 连接测试（不常用）</summary>
+    <div class="card" style="margin-top:10px;">
+      <h2>连接测试</h2>
+      <div class="row">
+        <div><label>Endpoint</label><input id="base-endpoint" type="text" placeholder="https://xxx.services.ai.azure.com"></div>
+        <div><label>部署名称</label><input id="deployment" type="text" placeholder="gpt-4.1-nano"></div>
+      </div>
+      <div class="row">
+        <div><label>API 版本</label><input id="api-version" type="text" value="2025-01-01-preview"></div>
+        <div><label>API Key</label><input id="api-key" type="password" placeholder="输入 API Key"></div>
+      </div>
+      <div style="margin-top:8px">
+        <button class="btn-outline" id="btn-test" onclick="testConnection()">测试连通</button>
+        <span id="test-result" class="test-result"></span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Bench 压测参数</h2>
+      <div class="row">
+        <div><label>速率 (RPM)</label><input id="rate" type="number" value="60" min="1"></div>
+        <div><label>持续时间 (秒)</label><input id="duration" type="number" value="300" min="1"></div>
+      </div>
+      <div class="row">
+        <div><label>并发 (0=自动)</label><input id="clients" type="number" value="0" min="0"></div>
+        <div><label>上下文 Token</label><input id="context-tokens" type="number" value="8000" min="1"></div>
+        <div><label>最大 Token</label><input id="max-tokens" type="number" value="50" min="1"></div>
+      </div>
+      <div class="btn-group">
+        <button class="btn-green" id="btn-start" onclick="startBench()">启动 Bench</button>
+      </div>
+    </div>
+  </details>
+</div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const fmt = (v, dec) => (v == null || isNaN(v)) ? '—' : Number(v).toFixed(dec ?? 0);
+const esc = (s) => (s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+const fmtTime = (d) => { const p = n => String(n).padStart(2,'0'); return `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`; };
+const fmNum = (v) => (v == null || isNaN(v)) ? '—' : Number(v).toLocaleString();
+
+let connectionOk = false, running = false, sseSource = null;
+let scheduleHasKey = false, schedulesData = [];
+
+function onCreateTypeChange() {
+  const isBurst = $('s-type').value === 'burst';
+  $('create-bench-fields').style.display = isBurst ? 'none' : 'flex';
+  $('create-burst-fields').style.display = isBurst ? 'flex' : 'none';
+}
+
+async function testConnection() {
+  const btn = $('btn-test'), result = $('test-result');
+  btn.disabled = true; result.className = 'test-result'; result.textContent = '测试中...';
+  try {
+    const resp = await fetch('/api/test-connection', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_endpoint: $('base-endpoint').value.trim(), deployment: $('deployment').value.trim(), api_key: $('api-key').value.trim(), api_version: $('api-version').value.trim() || '2025-01-01-preview' })
+    });
+    const data = await resp.json();
+    connectionOk = data.ok;
+    result.textContent = `${data.status_code} — ${data.detail}`;
+    result.className = 'test-result ' + (data.ok ? 'test-ok' : 'test-fail');
+    $('btn-start').disabled = !data.ok;
+  } catch (e) {
+    connectionOk = false; result.textContent = '请求失败: ' + e.message; result.className = 'test-result test-fail'; $('btn-start').disabled = true;
+  } finally { btn.disabled = false; }
+}
+
+async function startBench() {
+  if (!connectionOk) { alert('请先测试连通。'); return; }
+  if (running) return;
+  try {
+    const resp = await fetch('/api/start', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ base_endpoint: $('base-endpoint').value.trim(), deployment: $('deployment').value.trim(), api_key: $('api-key').value.trim(), api_version: $('api-version').value.trim() || '2025-01-01-preview', rate: parseInt($('rate').value) || 60, clients: parseInt($('clients').value) || 0, context_tokens: parseInt($('context-tokens').value) || 8000, max_tokens: parseInt($('max-tokens').value) || 50, duration: parseInt($('duration').value) || 300 }) });
+    if (!resp.ok) { const err = await resp.json(); alert('启动失败: ' + (err.detail || resp.statusText)); }
+  } catch (e) { alert('错误: ' + e.message); }
+}
+
+async function stopBench() {
+  // Immediate UI feedback
+  $('btn-stop-main').disabled = true;
+  $('btn-stop-main').textContent = '停止中...';
+  try {
+    await fetch('/api/stop', { method: 'POST' });
+    // SSE will update running state
+  } catch (e) { console.error(e); }
+  // Re-enable after a few seconds in case SSE doesn't respond
+  setTimeout(() => { if (running) { $('btn-stop-main').disabled = false; $('btn-stop-main').textContent = '停止'; } }, 8000);
+}
+
+function connectSSE() {
+  if (sseSource) { sseSource.close(); }
+  sseSource = new EventSource('/api/metrics/stream');
+  sseSource.onmessage = (e) => {
+    try { handleSSE(JSON.parse(e.data)); } catch (_) {}
+  };
+  sseSource.onerror = () => { setTimeout(connectSSE, 3000); };
+}
+
+function handleSSE(data) {
+  // Stopped/finished events
+  if (data.event === 'stopped' || data.event === 'finished' || data.event === 'burst_finished') {
+    running = false; updateUI();
+    if (data.event === 'burst_finished') {
+      appendLog(`Burst 完成 — ${fmNum(data.total_sent)} 请求, ${fmNum(data.throttled)} 限流, RPM ${fmt(data.rpm)}`);
+    } else if (data.event === 'stopped') {
+      appendLog(`已停止 — ${fmNum(data.total_sent)} 请求, ${fmNum(data.throttled)} 限流`);
+    }
+    fetchSchedules();
+  }
+
+  if (data.event === 'cmd') { appendLog('CMD: ' + data.cmd); running = true; updateUI(); }
+  if (data.event === 'schedule_triggered') {
+    const t = data.type === 'burst' ? ` (Burst ${data.workers}w×${data.concurrency}c)` : '';
+    appendLog(`定时任务触发: ${data.schedule_name}${t}`);
+  }
+  if (data.event === 'schedule_result') {
+    appendLog(`定时任务完成 — ${fmNum(data.result?.completed)} 请求, ${fmNum(data.result?.throttled)} 限流`);
+    fetchSchedules();
+  }
+  if (data.event === 'schedules_changed') fetchSchedules();
+  if (data.event === 'schedule_key_set') { scheduleHasKey = true; updateKeyStatus(); }
+
+  // Running state from SSE
+  if (typeof data.running === 'boolean') { running = data.running; updateUI(); }
+
+  // Metrics
+  if (data.rpm !== undefined || data.completed !== undefined) {
+    $('m-completed').textContent = fmNum(data.completed);
+    $('m-throttled').textContent = fmNum(data.throttled);
+    $('m-rpm').textContent = fmt(data.rpm);
+    $('m-run-secs').textContent = fmt(data.run_seconds, 1);
+    $('throttled-card').style.borderColor = (data.throttled||0) > 0 ? 'var(--red)' : 'var(--orange)';
+  }
+
+  // Burst stdout (important messages only)
+  if (data.event === 'trigger_stdout' && data.text) {
+    if (data.text.includes('DONE') || data.text.includes('AGGREGATE') || data.text.includes('JSON_RESULT') || data.text.includes('429') && !data.text.includes('429=   0')) {
+      appendLog(data.text.substring(0, 140));
+    }
+  }
+}
+
+function updateUI() {
+  $('btn-start').disabled = running || !connectionOk;
+  $('btn-stop-main').disabled = !running;
+  if (!running) { $('btn-stop-main').textContent = '停止'; }
+  const b = $('status-badge');
+  b.textContent = running ? '运行中' : '空闲';
+  b.className = 'status-badge ' + (running ? 'status-running' : 'status-idle');
+}
+
+function appendLog(msg) {
+  const log = $('log');
+  log.textContent += `[${new Date().toLocaleTimeString()}] ${msg}\n`;
+  log.scrollTop = log.scrollHeight;
+  // Keep only last 50 lines
+  const lines = log.textContent.split('\n');
+  if (lines.length > 60) log.textContent = lines.slice(-50).join('\n');
+}
+
+// --- Schedules ---
+async function fetchSchedules() {
+  try {
+    const resp = await fetch('/api/schedules');
+    const data = await resp.json();
+    scheduleHasKey = data.has_key;
+    schedulesData = data.schedules || [];
+    updateKeyStatus();
+    renderSchedules();
+  } catch (e) { console.error(e); }
+}
+
+function updateKeyStatus() {
+  const st = $('sched-key-status');
+  st.textContent = scheduleHasKey ? 'Key 已设置' : 'Key 未设置';
+  st.className = 'key-status ' + (scheduleHasKey ? 'key-set' : 'key-missing');
+}
+
+async function setScheduleKey() {
+  const key = $('sched-key').value.trim();
+  if (!key) { alert('请先输入 Key。'); return; }
+  try {
+    await fetch('/api/set-schedule-key', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ api_key: key }) });
+    scheduleHasKey = true; updateKeyStatus(); $('sched-key').value = '';
+    appendLog('定时任务 Key 已更新。');
+  } catch (e) { console.error(e); }
+}
+
+function toggleCreateForm() { $('create-form-body').classList.toggle('open'); }
+
+async function createSchedule() {
+  const isBurst = $('s-type').value === 'burst';
+  const body = {
+    name: $('s-name').value.trim() || '未命名',
+    schedule_type: isBurst ? 'burst' : 'bench',
+    interval_minutes: parseInt($('s-interval').value) || 240,
+    duration_seconds: parseInt($('s-duration').value) || 480,
+    context_tokens: parseInt($('s-ctx').value) || 300,
+    max_tokens: parseInt($('s-max').value) || 50,
+    base_endpoint: $('s-endpoint').value.trim(),
+    deployment: $('s-deploy').value.trim(),
+    api_version: $('s-apiver').value.trim() || '2025-01-01-preview',
+  };
+  if (isBurst) {
+    body.burst_concurrency = parseInt($('s-bc').value) || 50;
+    body.burst_workers = parseInt($('s-bw').value) || 4;
+    body.rate = 60; body.clients = 0;
+  } else {
+    body.rate = parseInt($('s-rate').value) || 60;
+    body.clients = parseInt($('s-clients').value) || 0;
+  }
+  if (!body.base_endpoint || !body.deployment) { alert('请填写 Endpoint 和部署名称。'); return; }
+  try {
+    const resp = await fetch('/api/schedules', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (resp.ok) { $('create-form-body').classList.remove('open'); appendLog('已创建: ' + body.name); fetchSchedules(); }
+    else { const err = await resp.json(); alert('创建失败: ' + (err.detail || '')); }
+  } catch (e) { alert('错误: ' + e.message); }
+}
+
+async function deleteSchedule(id) { if (!confirm('确定删除？')) return; try { await fetch('/api/schedules/' + id, { method: 'DELETE' }); fetchSchedules(); } catch (e) { console.error(e); } }
+async function toggleSchedule(id) { try { await fetch('/api/schedules/' + id + '/toggle', { method: 'POST' }); fetchSchedules(); } catch (e) { console.error(e); } }
+
+function renderSchedules() {
+  const container = $('schedule-cards');
+  if (!schedulesData.length) { container.innerHTML = '<div style="color:var(--muted);font-size:0.82rem;padding:8px;">暂无定时任务。点击"+ 新建定时任务"创建。</div>'; return; }
+
+  let html = '';
+  schedulesData.forEach(s => {
+    const enabled = s.enabled, isBurst = s.schedule_type === 'burst';
+    const last = s.last_result;
+    const nextRun = s.next_run ? new Date(s.next_run) : null;
+    const lastRun = s.last_run ? new Date(s.last_run) : null;
+    const epShort = (s.base_endpoint || '').replace(/^https?:\/\//,'').replace(/\/$/,'').substring(0, 26);
+    const badge = isBurst ? '<span class="burst-badge">BURST</span>' : '<span class="bench-badge">BENCH</span>';
+
+    html += `<div class="sched-card${enabled ? '' : ' disabled'}">`;
+    html += `<div id="sched-view-${s.id}">`;
+    html += `<div class="sched-header"><span class="sched-name">${esc(s.name)}${badge}</span>
+      <label class="toggle-switch"><input type="checkbox" ${enabled?'checked':''} onchange="toggleSchedule('${s.id}')"><span class="toggle-slider"></span></label></div>`;
+    html += `<div class="sched-meta" style="color:var(--accent);"><span>${esc(epShort)}…</span><span>/${esc(s.deployment)}</span></div>`;
+    html += `<div class="sched-meta"><span>每 ${s.interval_minutes} 分钟</span><span>每次 ${s.duration_seconds} 秒</span>`;
+    if (isBurst) {
+      html += `<span style="color:#c084fc;">${s.burst_workers||'?'}w × ${s.burst_concurrency||'?'}c</span>`;
+    } else {
+      html += `<span>${s.rate} RPM</span><span>${s.clients||'自动'} 并发</span>`;
+    }
+    html += `</div><div class="sched-meta"><span>${s.context_tokens||0} ctx tok</span><span>${s.max_tokens||0} max tok</span></div>`;
+
+    if (nextRun && enabled) html += `<div class="sched-next">▶ 下次: ${fmtTime(nextRun)} (${new Date(nextRun).toLocaleDateString()})</div>`;
+    else if (!enabled) html += `<div class="sched-next" style="color:var(--muted);">已暂停</div>`;
+
+    if (last) {
+      const thrRate = last.completed > 0 ? ((last.throttled||0)/last.completed*100).toFixed(1) : 0;
+      html += `<div class="sched-result">
+        <span class="ok">✓ ${fmNum(last.completed)} 请求</span>
+        <span class="warn">⚠ ${fmNum(last.throttled)} 限流 (${thrRate}%)</span>
+        <span>RPM ${fmt(last.rpm)}</span></div>`;
+      if (last.prompt_tokens || last.completion_tokens) {
+        const tt = last.total_tokens || (last.prompt_tokens||0)+(last.completion_tokens||0);
+        html += `<div class="sched-result" style="margin-top:2px;">
+          <span>🔤 ${fmNum(last.prompt_tokens)} 提示</span>
+          <span>✅ ${fmNum(last.completion_tokens)} 完成</span>
+          <span>📊 ${fmNum(tt)} 总token</span></div>`;
+      }
+    }
+    if (lastRun) html += `<div class="sched-meta" style="margin-top:2px;">上次运行: ${fmtTime(lastRun)}</div>`;
+
+    html += `<div class="sched-actions">
+      <button class="btn-green" onclick="runScheduleNow('${s.id}')">▶ 立即运行</button>
+      <button class="btn-outline" onclick="editSchedule('${s.id}')">✎ 编辑</button>
+      <button class="btn-outline" onclick="deleteSchedule('${s.id}')">删除</button></div></div>`;
+
+    // Edit form
+    html += `<div id="sched-edit-${s.id}" style="display:none;">
+      <div class="sched-header"><span class="sched-name" style="color:var(--accent);">编辑: ${esc(s.name)}</span></div>
+      <div class="row" style="margin-top:8px;"><div><label>名称</label><input id="se-${s.id}-name" type="text" value="${esc(s.name)}"></div><div><label>类型</label><select id="se-${s.id}-type" onchange="onEditTypeChange('${s.id}')"><option value="burst" ${isBurst?'selected':''}>Burst</option><option value="bench" ${isBurst?'':'selected'}>Bench</option></select></div></div>
+      <div class="row"><div><label>Endpoint</label><input id="se-${s.id}-ep" type="text" value="${esc(s.base_endpoint)}"></div><div><label>部署名称</label><input id="se-${s.id}-deploy" type="text" value="${esc(s.deployment)}"></div></div>
+      <div class="row"><div><label>API 版本</label><input id="se-${s.id}-apiver" type="text" value="${esc(s.api_version||'2025-01-01-preview')}"></div></div>
+      <div class="row"><div><label>间隔 (分钟)</label><input id="se-${s.id}-intv" type="number" value="${s.interval_minutes}" min="1"></div><div><label>每轮时长 (秒)</label><input id="se-${s.id}-dur" type="number" value="${s.duration_seconds}" min="1"></div></div>
+      <div class="row" id="se-${s.id}-bench-fields" style="display:${isBurst?'none':'flex'}"><div><label>速率 (RPM)</label><input id="se-${s.id}-rate" type="number" value="${s.rate}" min="1"></div><div><label>并发</label><input id="se-${s.id}-cli" type="number" value="${s.clients||0}" min="0"></div></div>
+      <div class="row" id="se-${s.id}-burst-fields" style="display:${isBurst?'flex':'none'}"><div><label>Burst Workers</label><input id="se-${s.id}-bw" type="number" value="${s.burst_workers||4}" min="1" max="8"></div><div><label>Burst 并发/Worker</label><input id="se-${s.id}-bc" type="number" value="${s.burst_concurrency||50}" min="1" max="3000"></div></div>
+      <div class="row"><div><label>上下文 Token</label><input id="se-${s.id}-ctx" type="number" value="${s.context_tokens||300}" min="1"></div><div><label>最大 Token</label><input id="se-${s.id}-max" type="number" value="${s.max_tokens||50}" min="1"></div></div>
+      <div class="sched-actions"><button class="btn-green" onclick="saveScheduleEdit('${s.id}')">保存</button><button class="btn-outline" onclick="cancelEdit('${s.id}')">取消</button></div></div>`;
+    html += `</div>`;
+  });
+  container.innerHTML = html;
+}
+
+function onEditTypeChange(id) {
+  const isBurst = document.getElementById('se-' + id + '-type').value === 'burst';
+  document.getElementById('se-' + id + '-bench-fields').style.display = isBurst ? 'none' : 'flex';
+  document.getElementById('se-' + id + '-burst-fields').style.display = isBurst ? 'flex' : 'none';
+}
+
+function editSchedule(id) { $('sched-view-' + id).style.display = 'none'; $('sched-edit-' + id).style.display = 'block'; }
+function cancelEdit(id) { $('sched-edit-' + id).style.display = 'none'; $('sched-view-' + id).style.display = 'block'; }
+
+async function saveScheduleEdit(id) {
+  const isBurst = $('se-' + id + '-type').value === 'burst';
+  const body = {
+    name: $('se-' + id + '-name').value.trim(), schedule_type: isBurst ? 'burst' : 'bench',
+    base_endpoint: $('se-' + id + '-ep').value.trim(), deployment: $('se-' + id + '-deploy').value.trim(),
+    api_version: $('se-' + id + '-apiver').value.trim(),
+    interval_minutes: parseInt($('se-' + id + '-intv').value) || 240,
+    duration_seconds: parseInt($('se-' + id + '-dur').value) || 480,
+    context_tokens: parseInt($('se-' + id + '-ctx').value) || 300,
+    max_tokens: parseInt($('se-' + id + '-max').value) || 50,
+  };
+  if (isBurst) { body.burst_concurrency = parseInt($('se-' + id + '-bc').value) || 50; body.burst_workers = parseInt($('se-' + id + '-bw').value) || 4; }
+  else { body.rate = parseInt($('se-' + id + '-rate').value) || 60; body.clients = parseInt($('se-' + id + '-cli').value) || 0; }
+  if (!body.base_endpoint || !body.deployment) { alert('请填写 Endpoint 和部署名称。'); return; }
+  try {
+    const resp = await fetch('/api/schedules/' + id, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    if (resp.ok) { appendLog('已更新: ' + body.name); fetchSchedules(); }
+    else { const err = await resp.json(); alert('更新失败: ' + (err.detail || resp.statusText)); }
+  } catch (e) { alert('错误: ' + e.message); }
+}
+
+async function runScheduleNow(id) {
+  if (!scheduleHasKey) { alert('请先设置定时任务 API Key。'); return; }
+  // Immediate feedback
+  appendLog('正在触发定时任务...');
+  try {
+    const resp = await fetch('/api/schedules/' + id + '/run-now', { method: 'POST' });
+    if (resp.ok) { appendLog('定时任务已触发，等待开始...'); fetchSchedules(); }
+    else { const err = await resp.json(); alert('触发失败: ' + (err.detail || resp.statusText)); }
+  } catch (e) { alert('错误: ' + e.message); }
+}
+
+async function fetchAuditLog() {
+  const container = $('audit-log');
+  container.innerHTML = '<div style="color:var(--muted);font-size:0.82rem;padding:8px;">加载中...</div>';
+  try {
+    const resp = await fetch('/api/audit?limit=30');
+    const data = await resp.json();
+    if (!data.entries || !data.entries.length) { container.innerHTML = '<div style="color:var(--muted);font-size:0.82rem;padding:8px;">暂无审计记录。</div>'; return; }
+    let html = '<table style="width:100%;border-collapse:collapse;font-size:0.76rem;">';
+    html += '<thead><tr style="color:var(--muted);text-align:left;border-bottom:1px solid var(--border);"><th style="padding:5px 8px;">时间</th><th style="padding:5px 8px;">任务</th><th style="padding:5px 8px;">请求</th><th style="padding:5px 8px;">限流</th><th style="padding:5px 8px;">RPM</th><th style="padding:5px 8px;">Tokens</th></tr></thead><tbody>';
+    data.entries.forEach(e => {
+      const r = e.result || {}, m = e.full_metrics || {};
+      const ts = e.finished_at ? new Date(e.finished_at).toLocaleString() : '—';
+      const ok = r.completed || 0, thr = r.throttled || 0;
+      const tt = m.total_tokens || (r.prompt_tokens||0)+(r.completion_tokens||0) || 0;
+      html += `<tr style="border-bottom:1px solid var(--border);">
+        <td style="padding:5px 8px;">${esc(ts)}</td><td style="padding:5px 8px;">${esc(e.schedule_name||e.schedule_id||'')}</td>
+        <td style="padding:5px 8px;color:var(--green);">${ok.toLocaleString()}</td>
+        <td style="padding:5px 8px;color:${thr>0?'var(--orange)':'var(--muted)'};">${thr.toLocaleString()}</td>
+        <td style="padding:5px 8px;">${fmt(r.rpm)}</td>
+        <td style="padding:5px 8px;">${typeof tt==='number'?tt.toLocaleString():tt}</td></tr>`;
+    });
+    html += '</tbody></table>'; container.innerHTML = html;
+  } catch (e) { container.innerHTML = '<div style="color:var(--red);font-size:0.82rem;padding:8px;">加载失败: ' + e.message + '</div>'; }
+}
+
+// Init
+$('btn-start').disabled = true;
+onCreateTypeChange();
+connectSSE();
+fetchSchedules();
+setInterval(fetchSchedules, 30000);
+</script>
+</body>
+</html>

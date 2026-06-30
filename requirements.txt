@@ -6,3 +6,6 @@ backoff
 wonderwords
 asyncio
 aiohttp
+fastapi
+uvicorn
+httpx

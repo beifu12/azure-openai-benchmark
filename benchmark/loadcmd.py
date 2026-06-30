@@ -163,7 +163,6 @@ def _generate_messages(model:str, tokens:int, max_tokens:int=None) -> ([dict], i
    global CACHED_PROMPT
    global CACHED_MESSAGES_TOKENS
    try:
-      r = wonderwords.RandomWord()
       messages = [{"role":"user", "content":str(time.time()) + " "}]
       if max_tokens is not None:
          messages.append({"role":"user", "content":str(time.time()) + f" write a long essay about life in at least {max_tokens} tokens"})
@@ -173,6 +172,8 @@ def _generate_messages(model:str, tokens:int, max_tokens:int=None) -> ([dict], i
          messages[0]["content"] += CACHED_PROMPT
          messages_tokens = CACHED_MESSAGES_TOKENS
       else:
+         # Only create RandomWord during warmup — it does file I/O.
+         r = wonderwords.RandomWord()
          prompt = ""
          base_prompt = messages[0]["content"]
          while True:
@@ -182,6 +183,13 @@ def _generate_messages(model:str, tokens:int, max_tokens:int=None) -> ([dict], i
                break
             prompt += " ".join(r.random_words(amount=math.ceil(remaining_tokens/4))) + " "
             messages[0]["content"] = base_prompt + prompt
+
+         # Guard: if base messages already exceed the token budget,
+         # generate a minimal placeholder so the cache stays warm.
+         if len(prompt) == 0:
+            prompt = "bench "
+            messages[0]["content"] = base_prompt + prompt
+            messages_tokens = num_tokens_from_messages(messages, model)
 
          CACHED_PROMPT = prompt
          CACHED_MESSAGES_TOKENS = messages_tokens

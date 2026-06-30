@@ -29,6 +29,10 @@ class AsyncHTTPExecuter:
         self.max_concurrency = max_concurrency
         self.max_lag_warn = timedelta(seconds=5).seconds
         self.terminate = False
+        # Hard ceiling: never allow more than this many in-flight (safety valve).
+        # When rate limiter is set above server capacity, tasks pile up.
+        # 50K is high enough to drain any Azure token bucket, low enough to not crash.
+        self.abs_max_concurrency = int(os.environ.get("BENCH_ABS_MAX_CONCURRENCY", "50000"))
 
     def run(self, call_count=None, duration=None):
         """
@@ -49,13 +53,21 @@ class AsyncHTTPExecuter:
             request_tasks = set()
             while (call_count is None or calls_made < call_count) and (duration is None or (time.time() - start_time) < duration) and not self.terminate:
                 async with self.rate_limiter:
+                    # Soft limit: log a warning when we exceed the requested concurrency.
+                    # We do NOT block here — that would couple send rate to completion rate
+                    # and prevent triggering Azure rate limits above server capacity.
                     if len(request_tasks) > self.max_concurrency:
-                        wait_start_time = time.time()
-                        _, crs_pending = await asyncio.wait(request_tasks, return_when=asyncio.FIRST_COMPLETED)
-                        request_tasks = crs_pending
-                        waited = time.time() - wait_start_time
-                        if waited > LAG_WARN_DURATION and type(self.rate_limiter) is not NoRateLimiter:
-                            logging.warning(f"falling behind committed rate by {round(waited, 3)}s, consider increasing number of clients.")
+                        if len(request_tasks) > self.abs_max_concurrency:
+                            # Hard ceiling: wait to avoid OOM / port exhaustion.
+                            wait_start_time = time.time()
+                            _, crs_pending = await asyncio.wait(request_tasks, return_when=asyncio.FIRST_COMPLETED)
+                            request_tasks = crs_pending
+                            waited = time.time() - wait_start_time
+                            if waited > LAG_WARN_DURATION:
+                                logging.warning(f"hit abs_max_concurrency={self.abs_max_concurrency}, waited {round(waited, 3)}s")
+                        elif len(request_tasks) % 1000 == 0:
+                            # Log every 1000 in-flight so we can verify the fix is working.
+                            logging.warning(f"NO-BLOCK MODE: {len(request_tasks)} requests in-flight (rate limiter pacing, NOT blocking)")
                     v = asyncio.create_task(self.async_http_func(session))
                     request_tasks.add(v)
                     calls_made += 1

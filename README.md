@@ -1,171 +1,266 @@
-# Azure OpenAI benchmarking tool
+# Azure OpenAI 压测工具
 
-> :warning: **Code in this repo is written for testing purposes and should not be used in production**
+> ⚠️ **本项目代码仅供测试使用，不可用于生产环境。**
 
-> :warning: **This project does not support testing more than 900 PTUs. For larger instances please use tools like JMeter/Gatling/etc for stress testing.**
+> ⚠️ **本工具不支持测试超过 900 PTU 的实例，更大规模请使用 JMeter/Gatling 等工具。**
 
-The Azure OpenAI Benchmarking tool is designed to aid customers in benchmarking their provisioned-throughput deployments. Provisioned throughput deployments provide a set amount of model compute. But determining the exact performance for you application is dependent on several variables such as: prompt size, generation size and call rate. 
+基于 Microsoft Azure 官方 Benchmark 工具的增强版，新增加 **Web 控制台**、**Burst 并发模式**、**定时调度**、**独立 CLI 压测** 等功能。用于对 Azure OpenAI 预配置吞吐量（PTU）部署进行压力测试与性能评估。
 
-The benchmarking tool provides a simple way to run test traffic on your deploymnet and validate the throughput for your traffic workloads. The script will output key performance statistics including the average and 95th percentile latencies and utilization of the deployment. 
+## 新增功能
 
-You can use this tool to experiment with total throughput at 100% utilization across different traffic patterns for a ```Provisioned-Managed``` deployment type. These tests allow you to better optimize your solution design by adjusting the prompt size, generation size and PTUs deployed
+| 功能 | 说明 |
+|------|------|
+| **Web 控制台** | 浏览器可视化面板，实时图表、一键启停、Loop 模式 |
+| **Burst 模式** | 多进程高并发冲击，快速触发 429 限流阈值 |
+| **定时调度** | 创建定时压测任务，按间隔自动执行并记录审计日志 |
+| **独立 CLI** | `run_bench.py` 可直接在 cron 中使用，不依赖 Web 面板 |
+| **SSE 实时推送** | 压测指标通过 Server-Sent Events 实时推送到浏览器 |
 
-
-## Setup
-
-### Pre-requisites
-1. An Azure OpenAI Service resource with a model deployed with a provisioned deployment (either ```Provisioned``` or ```Provisioned-Managed```) deplyment type. For more information, see the [resource deployment guide](https://learn.microsoft.com/azure/ai-services/openai/how-to/create-resource?pivots=web-portal).
-2. Your resource endpoint and access key. The script assumes the key is stored in the following environment variable: ```OPENAI_API_KEY```. For more information on finding your endpoint and key, see the [Azure OpenAI Quickstart](https://learn.microsoft.com/azure/ai-services/openai/quickstart?tabs=command-line&pivots=programming-language-python#retrieve-key-and-endpoint).
-
-### Building and running
-
-In an existing python environment:
-```
-$ pip install -r requirements.txt
-$ python -m benchmark.bench load --help
-```
-
-Build a docker container:
-```
-$ docker build -t azure-openai-benchmarking .
-$ docker run azure-openai-benchmarking load --help
-```
-## General Guidelines
-
-Consider the following guidelines when creating your benchmark tests
-
-1. **Ensure call characteristics match your production expectations**. The number of calls per minute and total tokens you are able to process varies depending on the prompt size, generation size and call rate.
-1. **Run your test long enough to reach a stable state**. Throttling is based on the total compute you have deployed and are utilizing. The utilization includes active calls. As a result you will see a higher call rate when ramping up on an unloaded deployment because there are no existing active calls being processed. Once your deplyoment is fully loaded with a utilzation near 100%, throttling will increase as calls can only be processed as earlier ones are completed. To ensure an accurate measure, set the duration long enough for the throughput to stabilize, especialy when running at or close to 100% utilization.
-1. **Consider whether to use a retry strategy, and the effect of throttling on the resulting stats**. There are careful considerations when selecting a retry strategy, as the resulting latency statistics will be effected if the resource is pushed beyond it's capacity and to the point of throttling.
-* When running a test with `retry=none`, any throttled request will be treated as throttled and a new request will be made to replace it, with the start time of the replacement request being reset to a newer time. If the resource being tested starts returning 429s, then any latency metrics from this tool will only represent the values of the final successful request, without also including the time that was spent retrying to resource until a successful response was received (which may not be representative of the real-world user experience). This setting should be used when the workload being tested results is within the resource's capacity and no throttling occurs, or where you are looking to understand what percentage of requests to a PTU instance might need to be diverted to a backup resource, such as during periods of peak load which require more throughput than the PTU resource can handle.
-* When running a test with `retry=exponential`, any failed or throttled request will be retried with exponential backoff, up to a max of 60 seconds. While it is always recommended to deploy backup AOAI resources for use-cases that will experience periods of high load, this setting may be useful for trying to simulate a scenario where no backup resource is available, and where throttled or failed requests must still be fulfilled by the resource. In this case, the TTFT and e2e latency metrics will represent the time from the first throttled request to the time that the final request was successful, and may be more reflective of the total time that an end user could spend waiting for a response, e.g. in a chat application. Use this option in situations where you want to understand the latency of requests which are throttled and need to be retried on the same resource, and the how the total latency of a request is impacted by multiple request retries.
-* As a practical example, if a PTU resource is tested beyond 100% capacity and starts returning 429s:
-    * With `retry=none` the TTFT and e2e latency statistics will remain stable (and very low), since only the successful requests will be included in the metrics. Number of throttled requests will be relatively high.
-    * With `retry=exponential`, the TTFT/e2e latency metrics will increase (potentially up to the max of 60 seconds), while the number of throttled requests will remain lower (since a request is only treated as throttled after 60 seconds, regardless of how many attempts were made within the retry period).
-    * Total throughput values (RPM, TPM) may be lower when `retry=none` if rate limiting is applied.
-* As a best practice, any PTU resource should be deployed with a backup PayGO resource for times of peak load. As a result, any testing should be conducted with the values suggested in the AOAI capacity calculator (within the AI Azure Portal) to ensure that throttling does not occur during testing.
-
-
-## Usage examples
-
-### Common Scenarios:
-The table below provides an example prompt & generation size we have seen with some customers. Actual sizes will vary significantly based on your overall architecture For example,the amount of data grounding you pull into the prompt as part of a chat session can increase the prompt size significantly.
-
-| Scenario | Prompt Size | Completion Size | Calls per minute | Provisioned throughput units (PTU) required |
-| -- | -- | -- | -- | -- |
-| Chat | 1000 | 200 | 45 | 200 |
-| Summarization | 7000 | 150 | 7 | 100 |
-| Classification | 7000 | 1 | 24 | 300|
-
-Or see the [pre-configured shape-profiles below](#shape-profiles).
-
-### Run samples 
-
-During a run, statistics are output every second to `stdout` while logs are output to `stderr`. Some metrics may not show up immediately due to lack of data. 
-
-**Run load test at 60 RPM with exponential retry back-off**
+## 目录结构
 
 ```
-$ python -m benchmark.bench load \
-    --deployment gpt-4 \
-    --rate 60 \
-    --retry exponential \
-    https://myaccount.openai.azure.com
-
-2023-10-19 18:21:06 INFO     using shape profile balanced: context tokens: 500, max tokens: 500
-2023-10-19 18:21:06 INFO     warming up prompt cache
-2023-10-19 18:21:06 INFO     starting load...
-2023-10-19 18:21:06 rpm: 1.0   requests: 1     failures: 0    throttled: 0    ctx tpm: 501.0  gen tpm: 103.0  ttft avg: 0.736  ttft 95th: n/a    tbt avg: 0.088  tbt 95th: n/a    e2e avg: 1.845  e2e 95th: n/a    util avg: 0.0%   util 95th: n/a   
-2023-10-19 18:21:07 rpm: 5.0   requests: 5     failures: 0    throttled: 0    ctx tpm: 2505.0 gen tpm: 515.0  ttft avg: 0.937  ttft 95th: 1.321  tbt avg: 0.042  tbt 95th: 0.043  e2e avg: 1.223 e2e 95th: 1.658 util avg: 0.8%   util 95th: 1.6%  
-2023-10-19 18:21:08 rpm: 8.0   requests: 8     failures: 0    throttled: 0    ctx tpm: 4008.0 gen tpm: 824.0  ttft avg: 0.913  ttft 95th: 1.304  tbt avg: 0.042  tbt 95th: 0.043  e2e avg: 1.241 e2e 95th: 1.663 util avg: 1.3%   util 95th: 2.6% 
+.
+├── backend.py                 # FastAPI Web 后端
+├── static/index.html          # Web 控制台前端 (Vanilla JS)
+├── trigger_429.py             # Burst 并发冲击脚本 (多进程)
+├── run_bench.py               # 独立 CLI 压测工具 (可 cron)
+├── run_bench.sh               # CLI 压测 Shell 封装
+├── test.sh                    # 快速测试脚本
+├── schedules.json             # 定时任务配置 (示例)
+├── benchmark/                 # 原始 Benchmark 核心模块
+│   ├── bench.py               #   主入口
+│   ├── loadcmd.py             #   负载命令
+│   ├── oairequester.py        #   OpenAI 请求器
+│   ├── asynchttpexecuter.py   #   异步 HTTP 执行器
+│   ├── statsaggregator.py     #   统计聚合器
+│   ├── ratelimiting.py        #   速率限制
+│   ├── oaitokenizer.py        #   Token 计算
+│   └── tokenizecmd.py         #   Token 计算命令
+├── tests/                     # 测试文件
+├── Dockerfile                 # Docker 构建
+├── requirements.txt           # Python 依赖
+└── .devcontainer/             # VS Code Dev Container 配置
 ```
 
-**Load test with custom request shape**
+## 快速开始
 
+### 环境准备
+
+1. Azure OpenAI 服务资源，并部署模型（推荐 `gpt-4.1-nano` 等低延迟模型）
+2. Python 3.11+
+
+### 安装
+
+```bash
+# 创建虚拟环境
+python3 -m venv .venv
+source .venv/bin/activate
+
+# 安装依赖
+pip install -r requirements.txt
 ```
-$ python -m benchmark.bench load \
-    --deployment gpt-4 \
-    --rate 1 \
+
+### Docker
+
+```bash
+docker build -t azure-openai-benchmark .
+docker run azure-openai-benchmark load --help
+```
+
+## 使用方式
+
+### 1. CLI 模式
+
+```bash
+# 基础压测：1000 RPM，200 并发，持续 120 秒
+python -m benchmark.bench load \
+    --deployment gpt-4.1-nano \
+    --rate 1000 \
+    --clients 200 \
     --shape custom \
-    --context-tokens 1000 \
-    --max-tokens 500 \
-    https://myaccount.openai.azure.com
+    --context-tokens 8000 \
+    --max-tokens 50 \
+    --retry exponential \
+    --duration 120 \
+    --api-version 2024-10-21 \
+    https://YOUR-RESOURCE.openai.azure.com
 ```
 
-**Obtain number of tokens for input context**
+### 2. 独立 CLI 压测 (`run_bench.py`)
 
-`tokenize` subcommand can be used to count number of tokens for a given input.
-It supports both text and json chat messages input.
+适合在 cron 中使用：
 
-```
-$ python -m benchmark.bench tokenize \
-    --model gpt-4 \
-    "this is my context"
-tokens: 4
-```
+```bash
+# 通过环境变量
+export OPENAI_API_KEY="your-key"
+python run_bench.py -e https://YOUR-RESOURCE.openai.azure.com -d gpt-4.1-nano -r 16000 -t 60
 
-Alternatively you can send your text via stdin:
-```
-$ cat mychatcontext.json | python -m benchmark.bench tokenize \
-    --model gpt-4
-tokens: 65
+# cron 示例 (每小时执行)
+3 * * * * OPENAI_API_KEY=xxx python /path/to/run_bench.py -e https://... -d gpt-4.1-nano -r 16000 -t 60
 ```
 
-## Configuration Option Details
-### Shape profiles
+参数说明：
 
-The tool generates synthetic requests using random words according to the number of context tokens in the shape profile requested. In addition, to avoid any engine optimizations, each prompt is prefixed with a random prefix to force engine to run a full request processing for each request without any optimization. This ensures that the results observed while running the tool are the worst case scenario for given traffic shape.
+| 参数 | 简写 | 默认值 | 说明 |
+|------|------|--------|------|
+| `--key` | `-k` | 环境变量 `OPENAI_API_KEY` | API 密钥 |
+| `--endpoint` | `-e` | — | Azure OpenAI 端点地址 |
+| `--deployment` | `-d` | — | 部署名称 |
+| `--rate` | `-r` | 16000 | 目标 RPM |
+| `--clients` | `-c` | 200 | 并发客户端数 |
+| `--duration` | `-t` | 60 | 持续时间（秒） |
+| `--context-tokens` | — | 900 | 上下文 Token 数 |
+| `--max-tokens` | — | 50 | 最大输出 Token 数 |
 
-The tool supports four different shape profiles via command line option `--shape-profile`:
-|profile|description|context tokens|max tokens|
-|-|-|-|-|
-|`balanced`|[default] Balanced count of context and generation tokens. Should be representative of typical workloads.|500|500|
-|`context`|Represents workloads with larger context sizes compared to generation. For example, chat assistants.|2000|200|
-|`generation`|Represents workloads with larger generation and smaller contexts. For example, question answering.|500|1000|
-|`custom`|Allows specifying custom values for context size (`--context-tokens`) and max generation tokens (`--max-tokens`).|||  
+### 3. Web 控制台
 
-### Output fields
+```bash
+source .venv/bin/activate
+uvicorn backend:app --host 0.0.0.0 --port 8080
+```
 
-|field|description|sliding window|example|
-|-|-|-|-|
-|`time`|Time offset in seconds since the start of the test.|no|`120`|
-|`rpm`|Successful Requests Per Minute. Note that it may be less than `--rate` as it counts completed requests.|yes|`12`|
-|`processing`|Total number of requests currently being processed by the endpoint.|no|`100`|
-|`completed`|Total number of completed requests.|no|`100`|
-|`failures`|Total number of failed requests out of `requests`.|no|`100`|
-|`throttled`|Total number of throttled requests out of `requests`.|no|`100`|
-|`requests`|Deprecated in favor of `completed` field (output values of both fields are the same)|no|`1233`|
-|`ctx_tpm`|Number of context Tokens Per Minute.|yes|`1200`|
-|`gen_tpm`|Number of generated Tokens Per Minute.|yes|`156`|
-|`ttft_avg`|Average time in seconds from the beginning of the request until the first token was received.|yes|`0.122`|
-|`ttft_95th`|95th percentile of time in seconds from the beginning of the request until the first token was received.|yes|`0.130`|
-|`tbt_avg`|Average time in seconds between two consequitive generated tokens.|yes|`0.018`|
-|`tbt_95th`|95th percentail of time in seconds between two consequitive generated tokens.|yes|`0.021`|
-|`e2e_avg`|Average end to end request time.|yes|`1.2`|
-|`e2e_95th`|95th percentile of end to end request time.|yes|`1.5`|
-|`util_avg`|Average deployment utilization percentage as reported by the service.|yes|`89.3%`|
-|`util_95th`|95th percentile of deployment utilization percentage as reported by the service.|yes|`91.2%`|
+然后浏览器打开 `http://<your-ip>:8080`
 
-Note: Prior to the benchmarking run reaching `aggregation-window` in elapsed time, all sliding window stats will be calculated over a dynamic window, equal to the time elapsed since starting the test. This ensures RPM/TPM stats are relatively accurate prior to the test reaching completion, including when a test ends early due to reaching the request limit.
+#### 功能
 
-## Contributing
+- **参数配置**：浏览器中填写 Endpoint、Deployment、API Key、Rate 等
+- **连接测试**：一键验证配置是否正确
+- **启停控制**：Start / Stop 按钮，支持 Loop 模式自动循环
+- **实时指标**：SSE 推送 RPM、429 次数、延迟等
+- **限流高亮**：429 限流次数醒目标红，方便调参
+- **定时调度**：创建定时任务，按间隔自动执行
 
-This project welcomes contributions and suggestions.  Most contributions require you to agree to a
-Contributor License Agreement (CLA) declaring that you have the right to, and actually do, grant us
-the rights to use your contribution. For details, visit https://cla.opensource.microsoft.com.
+#### 安全建议
 
-When you submit a pull request, a CLA bot will automatically determine whether you need to provide
-a CLA and decorate the PR appropriately (e.g., status check, comment). Simply follow the instructions
-provided by the bot. You will only need to do this once across all repos using our CLA.
+- **密钥仅在内存中**：API Key 只存在后端进程内存，绝不写入磁盘
+- **网络限制**：NSG 规则限制仅允许你的 IP 访问 8080 端口
+- **可选 Basic Auth**：
+  ```bash
+  export BENCH_AUTH=on
+  export BENCH_AUTH_USER=admin
+  export BENCH_AUTH_PASS=<strong-password>
+  ```
 
-This project has adopted the [Microsoft Open Source Code of Conduct](https://opensource.microsoft.com/codeofconduct/).
-For more information see the [Code of Conduct FAQ](https://opensource.microsoft.com/codeofconduct/faq/) or
-contact [opencode@microsoft.com](mailto:opencode@microsoft.com) with any additional questions or comments.
+### 4. Burst 并发冲击 (`trigger_429.py`)
 
-## Trademarks
+用于快速探测限流阈值：
 
-This project may contain trademarks or logos for projects, products, or services. Authorized use of Microsoft 
-trademarks or logos is subject to and must follow 
-[Microsoft's Trademark & Brand Guidelines](https://www.microsoft.com/en-us/legal/intellectualproperty/trademarks/usage/general).
-Use of Microsoft trademarks or logos in modified versions of this project must not cause confusion or imply Microsoft sponsorship.
-Any use of third-party trademarks or logos are subject to those third-party's policies.
+```bash
+# 单进程 2000 并发，持续 30 秒
+python trigger_429.py -e https://YOUR-RESOURCE.openai.azure.com -d gpt-4.1-nano -c 2000 -t 30
+
+# 4 个进程，每个 1500 并发（总计 6000）
+python trigger_429.py -e https://YOUR-RESOURCE.openai.azure.com -d gpt-4.1-nano -c 1500 -t 30 -w 4
+```
+
+安全上限：单进程 3000 并发，最多 8 进程，总并发 ≤ 16000。
+
+### 5. 定时调度
+
+在 Web 控制台中创建定时任务，支持两种类型：
+
+- **Bench 模式**：标准压测，固定 RPM
+- **Burst 模式**：高并发冲击，多进程并行
+
+配置示例 (`schedules.json`)：
+
+```json
+{
+  "name": "每30分钟-16K RPM",
+  "schedule_type": "bench",
+  "interval_minutes": 30,
+  "duration_seconds": 600,
+  "rate": 16000,
+  "clients": 200,
+  "context_tokens": 1500,
+  "max_tokens": 100,
+  "base_endpoint": "https://YOUR-RESOURCE.openai.azure.com",
+  "deployment": "gpt-4.1-nano",
+  "enabled": true
+}
+```
+
+## 指标说明
+
+| 指标 | 说明 | 窗口类型 |
+|------|------|----------|
+| `rpm` | 每分钟成功请求数 (Requests Per Minute) | 滑动窗口 |
+| `completed` | 已完成总请求数 | 累计 |
+| `failures` | 失败请求数 | 累计 |
+| `throttled` | 限流 (429) 次数 | 累计 |
+| `ctx_tpm` | 每分钟上下文 Token 数 | 滑动窗口 |
+| `gen_tpm` | 每分钟生成 Token 数 | 滑动窗口 |
+| `ttft_avg` | 平均首 Token 延迟 (秒) | 滑动窗口 |
+| `ttft_95th` | 95 分位首 Token 延迟 | 滑动窗口 |
+| `e2e_avg` | 平均端到端延迟 (秒) | 滑动窗口 |
+| `e2e_95th` | 95 分位端到端延迟 | 滑动窗口 |
+| `util_avg` | 平均部署利用率 (%) | 滑动窗口 |
+| `util_95th` | 95 分位部署利用率 | 滑动窗口 |
+
+## Shape Profile（流量模型）
+
+| Profile | 说明 | 上下文 Token | 最大输出 Token |
+|---------|------|-------------|---------------|
+| `balanced` | [默认] 上下文与生成均衡 | 500 | 500 |
+| `context` | 侧重上下文（如聊天助手） | 2000 | 200 |
+| `generation` | 侧重生成（如问答） | 500 | 1000 |
+| `custom` | 自定义 (`--context-tokens` / `--max-tokens`) | 自定义 | 自定义 |
+
+## Retry 策略
+
+| 选项 | 说明 |
+|------|------|
+| `retry=none` | 限流请求立即放弃，重新发起新请求。衡量资源在满载情况下的吞吐上限 |
+| `retry=exponential` | 指数退避重试（最大 60s），模拟无备用资源时用户等待的真实体验 |
+
+## Token 计算
+
+```bash
+# 计算文本的 Token 数
+python -m benchmark.bench tokenize --model gpt-4 "你的文本内容"
+
+# 从 stdin 读取
+cat mychat.json | python -m benchmark.bench tokenize --model gpt-4
+```
+
+## 架构
+
+```
+浏览器 (你的机器)           VM (本项目)
+┌──────────────────────┐     ┌────────────────────────────┐
+│  static/index.html   │ SSE │  backend.py (FastAPI)      │
+│  (单页应用,           │◄───►│  /api/start  → 启动压测    │
+│   Vanilla JS)        │     │  /api/stop   → 停止压测    │
+│                      │     │  /api/metrics/stream (SSE) │
+│  参数配置              │     │  /api/test-connection      │
+│  启停按钮              │     │  /api/schedules (定时任务) │
+│  实时指标              │     │             │              │
+│  限流高亮              │     │  subprocess: benchmark CLI │
+└──────────────────────┘     └────────────────────────────┘
+```
+
+- API Key **仅存在**后端进程内存中（通过环境变量 `OPENAI_API_KEY` 传递给子进程）
+- 绝不写入磁盘、不回显到日志、不返回给浏览器
+- 后端从 host + deployment name 拼接完整 URL，用户无需粘贴完整地址
+
+## 安全限制
+
+工具内置安全校验，防止滥用：
+
+| 限制项 | 上限 |
+|--------|------|
+| Benchmark 并发客户端 | 500 |
+| Benchmark 最低 RPM | 60 |
+| Burst 单进程并发 | 3000 |
+| Burst 最大进程数 | 8 |
+| Burst 总并发 | 16000 |
+
+## 致谢
+
+本项目基于 Microsoft Azure 官方 [Benchmark 工具](https://github.com/Azure/azure-openai-benchmark) 开发。原始项目版权归 Microsoft 所有。
+
+## License
+
+本项目中原始 Benchmark 模块遵循 Microsoft 原始许可证。新增的 Web 控制台、Burst 工具及 CLI 包装以 MIT 许可证发布。
+
+MIT © 2024
